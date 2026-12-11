@@ -3,7 +3,7 @@ param([switch]$Weekbericht)
 $ErrorActionPreference = 'Continue'
 $map = Split-Path $PSScriptRoot -Parent
 Set-Location $map
-$env:NTFY_TOPIC = (Get-Content 'C:\Users\Ronald\geheim\ntfy-topic.txt' -Raw).Trim()
+$env:NTFY_TOPIC = (Get-Content "$env:USERPROFILE\geheim\ntfy-topic.txt" -Raw).Trim()
 # Voorraadcontrole NL/EN/DE (11-12-2026): WP-applicatiewachtwoord uit Windows Referentiebeheer (alleen als het er is).
 try {
   Add-Type -TypeDefinition (Get-Content "$env:USERPROFILE\.claude\scripts\WinCred.cs" -Raw) -ErrorAction Stop
