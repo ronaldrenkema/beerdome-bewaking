@@ -4,6 +4,12 @@ $ErrorActionPreference = 'Continue'
 $map = Split-Path $PSScriptRoot -Parent
 Set-Location $map
 $env:NTFY_TOPIC = (Get-Content 'C:\Users\Ronald\geheim\ntfy-topic.txt' -Raw).Trim()
+# Voorraadcontrole NL/EN/DE (11-12-2026): WP-applicatiewachtwoord uit Windows Referentiebeheer (alleen als het er is).
+try {
+  Add-Type -TypeDefinition (Get-Content "$env:USERPROFILE\.claude\scripts\WinCred.cs" -Raw) -ErrorAction Stop
+  $wp = [WinCred]::Read('beerdome.nl-wp-app-password')
+  if ($wp) { $env:WP_AUTH = $wp[0] + ':' + $wp[1] }
+} catch { }
 $log = Join-Path $map 'state\log.txt'
 New-Item -ItemType Directory -Force (Join-Path $map 'state') | Out-Null
 $args2 = @('check.mjs', '--rol', 'hoofd')

@@ -196,6 +196,38 @@ if (gecontroleerd) {
   }
 }
 
+// Voorraad NL/EN/DE (sinds 11-12-2026): alleen waar een WP-applicatiewachtwoord is (mini-pc, WP_AUTH = "gebruiker:wachtwoord").
+// Aanleiding: 9/10-12 stond WCML uit en liep de voorraad per taal uit elkaar → bieren te veel verkocht.
+// Melding pas als het probleem 2 controles achter elkaar blijft (geen melding van een bestelling die net loopt).
+if (process.env.WP_AUTH) {
+  let v = null;
+  try {
+    const r = await fetch(`${SITE}/wp-json/beerdome-vertaling/v1/stock-check`, { headers: { ...BROWSER, Accept: 'application/json',
+      Authorization: 'Basic ' + Buffer.from(process.env.WP_AUTH).toString('base64') }, signal: AbortSignal.timeout(60000) });
+    if (r.ok) v = await r.json(); else console.log(`voorraadcontrole: HTTP ${r.status}`);
+  } catch (e) { console.log('voorraadcontrole mislukt:', e.message); }
+  if (v) {
+    const probl = [];
+    if (!v.sync_active) probl.push('De eigen voorraadkoppeling (Beerdome Vertaling) staat uit.');
+    if (!v.wcml_active) probl.push(`WCML (WPML voor WooCommerce) staat uit (WPML ${v.wpml_version || '?'}, WCML ${v.wcml_version || '?'}). Waarschijnlijk een half bijgewerkte WPML-set.`);
+    if (v.count > 0) probl.push(`${v.count} taalversie(s) met andere voorraad dan NL:\n` + v.mismatches.slice(0, 6).map(m => `- ${m.name}: NL ${m.nl_stock}, ${m.lang.toUpperCase()} ${m.stock}`).join('\n') + (v.count > 6 ? `\n… en ${v.count - 6} meer` : ''));
+    const sleutel = probl.join('|');
+    console.log(probl.length ? `VOORRAAD: ${probl.join(' / ')}` : 'Voorraad NL/EN/DE gelijk, WCML aan');
+    const vo = st.voorraad || {};
+    if (!probl.length) {
+      if (vo.gemeld) await push('Beerdome: voorraad weer gelijk', 'NL, EN en DE hebben weer dezelfde voorraad en WCML staat aan.', 'default', 'white_check_mark');
+      st.voorraad = {};
+    } else {
+      const keer = (vo.keer || 0) + 1;
+      const opnieuw = vo.gemeld && nu - Date.parse(vo.gemeld) > 6 * UUR;
+      if ((keer >= 2 && !vo.gemeld) || opnieuw) {
+        await push('Beerdome: voorraad per taal klopt niet', probl.join('\n\n') + '\n\nHerstel: beerdome-vertaling/v1/stock-repair (Claude).', 'high', 'package');
+        st.voorraad = { keer, gemeld: new Date(nu).toISOString(), sleutel };
+      } else st.voorraad = { ...vo, keer, sleutel };
+    }
+  }
+}
+
 // Mini-pc: laat de reserve (GitHub) nog van zich horen?
 if (ROL === 'hoofd' && hsOk) {
   const laatsteReserve = laatste(hs, m => m.bron === 'github');
