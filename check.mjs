@@ -228,6 +228,34 @@ if (process.env.WP_AUTH) {
   }
 }
 
+// Voorraadketen (sinds 21-12-2026): elk uur. Begint een bestelling bij een voorraad die het bier al eerder had
+// (oude waarde terug, zoals na de WCML-storing van 10-12), dan is er een blik te veel te koop → melding met bier en order.
+// Ontvangst/kapot in de magazijn-app en terugboekingen tellen mee in de keten, die geven geen melding.
+if (process.env.WP_AUTH) {
+  const k = st.keten || {};
+  if (!k.laatst || nu - Date.parse(k.laatst) > 55 * MIN) {
+    let v = null;
+    try {
+      const r = await fetch(`${SITE}/wp-json/beerdome-vertaling/v1/stock-chain?hours=${Number(process.env.KETEN_UUR) || 3}`, { headers: { ...BROWSER, Accept: 'application/json',
+        Authorization: 'Basic ' + Buffer.from(process.env.WP_AUTH).toString('base64') }, signal: AbortSignal.timeout(60000) });
+      if (r.ok) v = await r.json(); else console.log(`voorraadketen: HTTP ${r.status}`);
+    } catch (e) { console.log('voorraadketen mislukt:', e.message); }
+    if (v) {
+      const gemeld = new Set(k.gemeld || []);
+      const nieuw = (v.sprongen || []).filter(s => !gemeld.has(`${s.order}|${s.naam}`));
+      console.log(`Voorraadketen: ${v.aantal} sprong(en) laatste 3 uur, ${nieuw.length} nieuw`);
+      if (nieuw.length) {
+        await push(`Beerdome: voorraad te hoog (${nieuw.length} bier${nieuw.length > 1 ? 'en' : ''})`,
+          nieuw.slice(0, 8).map(s => `- ${s.naam}: order ${s.order} begon bij ${s.begon}, vorige stap eindigde bij ${s.vorige_eind} (+${s.blikken})`).join('\n') +
+          (nieuw.length > 8 ? `\n… en ${nieuw.length - 8} meer` : '') +
+          '\n\nKan een blik te veel verkocht zijn. Handmatig bijgeboekt of een levering? Dan klopt het. Anders: Claude laten nalopen (stock-chain).', 'high', 'package');
+        nieuw.forEach(s => gemeld.add(`${s.order}|${s.naam}`));
+      }
+      st.keten = { laatst: new Date(nu).toISOString(), gemeld: [...gemeld].slice(-300) };
+    }
+  }
+}
+
 // Mini-pc: laat de reserve (GitHub) nog van zich horen?
 if (ROL === 'hoofd' && hsOk) {
   const laatsteReserve = laatste(hs, m => m.bron === 'github');
