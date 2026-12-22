@@ -1,5 +1,6 @@
 // Beerdome-bewaking: controleert of de winkel bereikbaar is en of afrekenen werkt.
-// Stuurt een pushmelding via ntfy bij een storing en bij herstel. Geen afhankelijkheden (Node 20+).
+// Stuurt een pushmelding bij een storing en bij herstel. Geen afhankelijkheden (Node 20+).
+// Meldingen: mini-pc via Home Assistant (HA_URL + HA_TOKEN), anders ntfy. KPN Veilig browsen blokkeert ntfy.sh thuis (22-12-2026).
 //
 // Rollen (--rol):
 //   hoofd   = mini-pc thuis (Taakplanner, elke 10 min). Thuis-IP, dus geen SiteGround-botcontrole.
@@ -11,6 +12,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 
 const SITE = process.env.SITE || 'https://www.beerdome.nl';
 const TOPIC = process.env.NTFY_TOPIC;          // geheime topicnaam (GitHub-secret / bestand op de mini-pc)
+const HA_URL = (process.env.HA_URL || '').replace(/\/+$/, ''), HA_TOKEN = process.env.HA_TOKEN;
+const HA_DIENST = process.env.HA_DIENST || 'mobile_app_ronald_telefoon';
 const HARTSLAG = TOPIC && `${TOPIC}-hartslag`;
 const STATE = process.env.STATE || 'state/status.json';
 const arg = n => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -103,17 +106,54 @@ async function rondje() {
 // eigen internet weg (mini-pc thuis)? Dan is een mislukte controle geen storing van de winkel.
 async function internetOk() {
   if (NABOOTSEN === 'geen-internet') return false;
-  for (const u of ['https://ntfy.sh/v1/health', 'https://www.google.com/generate_204']) {
+  for (const u of ['https://www.google.com/generate_204', 'https://ntfy.sh/v1/health']) {
     try { const r = await fetch(u, { signal: AbortSignal.timeout(10000) }); if (r.status < 500) return true; } catch {}
   }
   return false;
 }
 
+async function viaHA(titel, tekst, prio) {
+  if (!HA_URL || !HA_TOKEN) return false;
+  const luid = prio === 'urgent' || prio === 'high';
+  try {
+    const r = await fetch(`${HA_URL}/api/services/notify/${HA_DIENST}`, { method: 'POST', signal: AbortSignal.timeout(20000),
+      headers: { Authorization: `Bearer ${HA_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: titel, message: tekst, data: { clickAction: SITE,
+        channel: luid ? 'Beerdome-bewaking' : 'Beerdome-bewaking info', importance: luid ? 'high' : 'default',
+        ...(luid ? { priority: 'high', ttl: 0 } : {}) } }) });
+    if (r.ok) return true;
+    console.log(`push via Home Assistant mislukt: HTTP ${r.status}`);
+  } catch (e) { console.log('push via Home Assistant mislukt:', e.message); }
+  return false;
+}
+async function viaNtfy(titel, tekst, prio, tags) {
+  if (!TOPIC) return false;
+  try {
+    const r = await fetch(`https://ntfy.sh/${TOPIC}`, { method: 'POST', body: tekst, signal: AbortSignal.timeout(15000),
+      headers: { Title: titel, Priority: prio, Tags: tags, Click: SITE } });
+    if (r.ok) return true;
+    console.log(`push via ntfy mislukt: HTTP ${r.status}`);
+  } catch (e) { console.log('push via ntfy mislukt:', e.message); }
+  return false;
+}
+const bezorg = async (...m) => (await viaHA(...m)) || (await viaNtfy(...m));
+
+// Niet aangekomen? Dan in de wachtrij (status.json); de volgende controle probeert het opnieuw, tot 24 uur.
 async function push(titel, tekst, prio, tags) {
   console.log(`PUSH [${prio}] ${titel}: ${tekst}`);
-  if (DRY || !TOPIC) return;
-  await fetch(`https://ntfy.sh/${TOPIC}`, { method: 'POST', body: tekst,
-    headers: { Title: titel, Priority: prio, Tags: tags, Click: SITE } }).catch(e => console.log('push mislukt:', e.message));
+  if (DRY || (!TOPIC && !HA_URL)) return;
+  if (await bezorg(titel, tekst, prio, tags)) return;
+  st.wachtrij = [...(st.wachtrij || []), { titel, tekst, prio, tags, sinds: Date.now() }].slice(-10);
+}
+async function wachtrijLegen() {
+  if (DRY || !st.wachtrij?.length) return;
+  const over = [];
+  for (const m of st.wachtrij) {
+    if (Date.now() - m.sinds > 24 * UUR) continue;
+    if (over.length || !(await bezorg(m.titel, `(van ${tijd(m.sinds)}) ${m.tekst}`, m.prio, m.tags))) over.push(m);
+    else console.log(`Alsnog bezorgd: ${m.titel}`);
+  }
+  st.wachtrij = over;
 }
 
 // --- hartslag (apart topic, alleen voor de bewaking zelf) ---
@@ -140,6 +180,7 @@ const st = { ...vorig, eersteRun: vorig.eersteRun || new Date().toISOString() };
 const bewaarStatus = () => writeFileSync(STATE, JSON.stringify(st, null, 2));
 const nu = Date.now();
 const weekbericht = process.argv.includes('--weekbericht');
+await wachtrijLegen();
 let hs = await hartslagLezen();
 const hsOk = hs !== null; hs = hs || [];
 const laatsteHoofd = laatste(hs, m => m.soort === 'controle' && m.bron === 'minipc');
@@ -189,7 +230,7 @@ if (gecontroleerd) {
   // niets echt gecontroleerd: is er de laatste uren nergens (mini-pc of GitHub) een echte controle gelukt?
   const sindsEcht = laatsteEcht || Date.parse(st.gecontroleerd || st.eersteRun);
   const laatsteBlind = Math.max(laatste(hs, m => m.soort === 'blind-gemeld'), Date.parse(st.blindGemeld || 0));
-  if (hsOk && nu - sindsEcht > T.blind && nu - laatsteBlind > T.blindHerhaal) {
+  if ((hsOk || ROL === 'hoofd') && nu - sindsEcht > T.blind && nu - laatsteBlind > T.blindHerhaal) {
     await push('Beerdome-bewaking is blind', `Sinds ${tijd(sindsEcht)} is er geen echte controle gelukt (${BRON === 'minipc' ? 'mini-pc' : 'GitHub'} kan nu niet controleren). Kijk zelf even of de winkel werkt.`, 'high', 'see_no_evil');
     await hartslag('blind-gemeld');
     st.blindGemeld = new Date(nu).toISOString();
